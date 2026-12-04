@@ -1,0 +1,6 @@
+{
+  "name": "AdWall",
+  "description": "Free device-wide local DNS-over-VPN ad, tracker, and malware blocker with real-time query logs, custom rules, analytics, and per-app bypass.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

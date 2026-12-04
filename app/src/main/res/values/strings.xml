@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">AdWall</string>
+    <string name="status_protected">Protected</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_unprotected">Unprotected</string>
+    <string name="subtitle_protected">Trackers &amp; malware domains blocked.</string>
+    <string name="subtitle_paused">Protection temporarily paused.</string>
+    <string name="subtitle_unprotected">Tap switch to start local DNS shield.</string>
+    <string name="pause_protection">Pause protection</string>
+    <string name="resume_protection">Resume protection</string>
+    <string name="keep_protection_running">Keep protection running</string>
+    <string name="tap_to_finish_setup">Tap to finish setup</string>
+    <string name="setup_complete_title">Background shield optimized</string>
+    <string name="setup_complete_subtitle">All system health checks configured</string>
+    <string name="section_this_session">THIS SESSION</string>
+    <string name="section_recently_blocked">RECENTLY BLOCKED</string>
+    <string name="section_all_time">ALL-TIME</string>
+    <string name="all_time_stats_link">All-time stats ›</string>
+    <string name="label_blocked">Blocked</string>
+    <string name="label_queries">Queries</string>
+    <string name="nav_dashboard">Shield</string>
+    <string name="nav_activity">Activity Log</string>
+    <string name="nav_analytics">Analytics</string>
+    <string name="nav_rules">Rules &amp; Apps</string>
+    <string name="nav_apps">Apps</string>
+    <string name="vpn_notification_channel">AdWall Local DNS Shield</string>
+    <string name="vpn_notification_title">AdWall Protection Active</string>
+</resources>
