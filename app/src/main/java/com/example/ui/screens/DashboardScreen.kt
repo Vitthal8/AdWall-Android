@@ -680,6 +680,7 @@ private fun SetupChecklistSheetContent(
     onDismissBannerPermanently: () -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -711,11 +712,17 @@ private fun SetupChecklistSheetContent(
         Spacer(modifier = Modifier.height(18.dp))
 
         SetupChecklistItem(
-            title = "1. Local VPN Sinkhole Profile",
-            description = "On-device DNS tunnel (10.111.222.2) configured.",
+            title = "1. Disable Android Private DNS (Required)",
+            description = "In Android Settings → Network → Private DNS, select 'Off' or 'Automatic' so DNS queries pass through AdWall.",
             isCompleted = setupHealth.vpnPermissionReady,
-            actionLabel = "Ready",
-            onAction = {}
+            actionLabel = "Network",
+            onAction = {
+                try {
+                    val intent = Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                }
+            }
         )
 
         Spacer(modifier = Modifier.height(10.dp))

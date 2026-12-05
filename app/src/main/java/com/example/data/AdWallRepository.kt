@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.random.Random
 
 enum class ProtectionStatus {
@@ -24,12 +28,14 @@ enum class ProtectionStatus {
 data class ProtectionTelemetryState(
     val status: ProtectionStatus = ProtectionStatus.PROTECTED,
     val pauseRemainingSeconds: Int = 0,
-    val allTimeBlocked: Int = 2709,
-    val allTimeQueries: Int = 27755,
-    val lastPulseSpikeTimestamp: Long = System.currentTimeMillis(),
-    val lastBlockedDomain: String = "firebaselogging.googleapis.com",
+    val allTimeBlocked: Int = 0,
+    val allTimeQueries: Int = 0,
+    val lastPulseSpikeTimestamp: Long = 0L,
+    val lastBlockedDomain: String = "",
     val activeDnsServer: String = "10.111.222.2 (Local Sinkhole)",
-    val setupChecklistDismissed: Boolean = false
+    val setupChecklistDismissed: Boolean = false,
+    val syncedRemoteDomainsCount: Int = 0,
+    val isSyncingHosts: Boolean = false
 )
 
 class AdWallRepository private constructor(
@@ -38,7 +44,7 @@ class AdWallRepository private constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("adwall_prefs", Context.MODE_PRIVATE)
+        context.getSharedPreferences("adwall_prefs_v2", Context.MODE_PRIVATE)
 
     val ruleMatcher = DnsRuleMatcher()
 
@@ -48,21 +54,17 @@ class AdWallRepository private constructor(
                 prefs.getString(KEY_STATUS, ProtectionStatus.PROTECTED.name)
                     ?: ProtectionStatus.PROTECTED.name
             ),
-            allTimeBlocked = prefs.getInt(KEY_ALL_TIME_BLOCKED, 2709),
-            allTimeQueries = prefs.getInt(KEY_ALL_TIME_QUERIES, 27755),
-            setupChecklistDismissed = prefs.getBoolean(KEY_SETUP_DISMISSED, false)
+            allTimeBlocked = prefs.getInt(KEY_ALL_TIME_BLOCKED, 0),
+            allTimeQueries = prefs.getInt(KEY_ALL_TIME_QUERIES, 0),
+            setupChecklistDismissed = prefs.getBoolean(KEY_SETUP_DISMISSED, false),
+            syncedRemoteDomainsCount = prefs.getInt(KEY_SYNCED_HOSTS_COUNT, 0)
         )
     )
     val telemetryState: StateFlow<ProtectionTelemetryState> = _telemetryState.asStateFlow()
 
-    // Pulsing waveform buffer (36 points representing live DNS activity & blocked spikes)
+    // Pulsing waveform buffer (32 points representing live DNS activity & blocked spikes)
     private val _waveformPoints = MutableStateFlow(
-        listOf(
-            0.05f, 0.22f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-            0.0f, 0.0f, 0.0f, 0.0f, 0.04f, 0.28f, 0.05f, 0.02f, 0.18f,
-            0.96f, 0.35f, 0.04f, 0.24f, 0.14f
-        )
+        List(32) { 0.02f }
     )
     val waveformPoints: StateFlow<List<Float>> = _waveformPoints.asStateFlow()
 
@@ -81,6 +83,7 @@ class AdWallRepository private constructor(
         scope.launch {
             seedInitialDataIfNeeded()
             syncRuleMatcher()
+            syncLiveHostsFeedIfNeeded()
         }
         scope.launch {
             customRulesFlow.collect { rules ->
@@ -97,92 +100,24 @@ class AdWallRepository private constructor(
     }
 
     private suspend fun seedInitialDataIfNeeded() {
+        // One-time cleanup of any legacy sample data from v1 so fresh installs start at 0 / 0
+        val cleanedSampleData = prefs.getBoolean(KEY_SAMPLE_DATA_CLEARED, false)
+        if (!cleanedSampleData) {
+            database.dnsQueryLogDao().clearAllLogs()
+            prefs.edit()
+                .putInt(KEY_ALL_TIME_BLOCKED, 0)
+                .putInt(KEY_ALL_TIME_QUERIES, 0)
+                .putBoolean(KEY_SAMPLE_DATA_CLEARED, true)
+                .apply()
+            _telemetryState.value = _telemetryState.value.copy(
+                allTimeBlocked = 0,
+                allTimeQueries = 0
+            )
+        }
+
         val existingPacks = database.blocklistPackDao().getAllPacksImmediate()
         if (existingPacks.isEmpty()) {
             database.blocklistPackDao().insertPacks(DnsRuleMatcher.DEFAULT_BLOCKLIST_PACKS)
-        }
-
-        val logCount = database.dnsQueryLogDao().getLogCount()
-        if (logCount == 0) {
-            val now = System.currentTimeMillis()
-            // Match the exact initial screenshot session metrics:
-            // THIS SESSION: 2 Blocked ("firebaselogging.googleapis.com" & "cdn-store-icons-akamai-prd.unityads.unity3d.com")
-            // and 16 Queries (14 allowed + 2 blocked), plus historical entries for rich 7-day charts.
-            val initialLogs = mutableListOf<DnsQueryLogEntity>()
-
-            val allowedSeeds = DnsRuleMatcher.SAMPLE_ALLOWED_DOMAINS.take(14)
-            allowedSeeds.forEachIndexed { index, host ->
-                initialLogs.add(
-                    DnsQueryLogEntity(
-                        domain = host,
-                        isBlocked = false,
-                        category = "Allowed",
-                        sourcePack = "Upstream DNS",
-                        timestamp = now - (18 - index) * 22_000L,
-                        latencyMs = Random.nextInt(4, 19),
-                        isCurrentSession = true
-                    )
-                )
-            }
-
-            // The two signature blocked entries visible in the screenshot's RECENTLY BLOCKED card
-            initialLogs.add(
-                DnsQueryLogEntity(
-                    domain = "cdn-store-icons-akamai-prd.unityads.unity3d.com",
-                    isBlocked = true,
-                    category = "Ads",
-                    sourcePack = "AdWall Core Ads & Networks",
-                    timestamp = now - 25_000L,
-                    latencyMs = 1,
-                    isCurrentSession = true
-                )
-            )
-            initialLogs.add(
-                DnsQueryLogEntity(
-                    domain = "firebaselogging.googleapis.com",
-                    isBlocked = true,
-                    category = "Trackers",
-                    sourcePack = "Mobile Telemetry & Trackers",
-                    timestamp = now - 8_000L,
-                    latencyMs = 1,
-                    isCurrentSession = true
-                )
-            )
-
-            // Add archived historical blocked & allowed logs across earlier hours/days for analytics charts
-            val historicalBlocked = listOf(
-                Triple("firebaselogging.googleapis.com", "Trackers", "Mobile Telemetry & Trackers"),
-                Triple("cdn-store-icons-akamai-prd.unityads.unity3d.com", "Ads", "AdWall Core Ads & Networks"),
-                Triple("googleads.g.doubleclick.net", "Ads", "AdWall Core Ads & Networks"),
-                Triple("app-measurement.com", "Trackers", "Mobile Telemetry & Trackers"),
-                Triple("telemetry.sdk.adjust.com", "Trackers", "Mobile Telemetry & Trackers"),
-                Triple("pixel.facebook.com", "Social", "Social Pixels & Fingerprinting"),
-                Triple("c2-dropper.auth-verify-secure.net", "Malware", "Malware, Ransomware & Phishing Guard"),
-                Triple("rt.applovin.com", "Ads", "AdWall Core Ads & Networks"),
-                Triple("metrics.data.hicloud.com", "Trackers", "OEM & System Background Analytics")
-            )
-
-            val dayMillis = 24 * 60 * 60 * 1000L
-            for (dayOffset in 1..6) {
-                historicalBlocked.forEachIndexed { idx, (domain, category, pack) ->
-                    val repeatCount = if (idx < 3) 3 else 1
-                    repeat(repeatCount) { r ->
-                        initialLogs.add(
-                            DnsQueryLogEntity(
-                                domain = domain,
-                                isBlocked = true,
-                                category = category,
-                                sourcePack = pack,
-                                timestamp = now - (dayOffset * dayMillis) - (idx * 350_000L) - (r * 60_000L),
-                                latencyMs = 1,
-                                isCurrentSession = false
-                            )
-                        )
-                    }
-                }
-            }
-
-            database.dnsQueryLogDao().insertLogs(initialLogs)
         }
 
         discoverInstalledApps()
@@ -195,6 +130,69 @@ class AdWallRepository private constructor(
         if (packs.isNotEmpty()) {
             ruleMatcher.updateEnabledPacks(packs)
         }
+    }
+
+    /**
+     * Downloads real live AdAway hosts entries in the background so new device installations
+     * automatically have thousands of up-to-date mobile ad servers in memory.
+     */
+    suspend fun syncLiveHostsFeedIfNeeded(force: Boolean = false): Int = withContext(Dispatchers.IO) {
+        if (_telemetryState.value.isSyncingHosts && !force) return@withContext 0
+        _telemetryState.value = _telemetryState.value.copy(isSyncingHosts = true)
+        var loadedCount = 0
+        try {
+            val urls = listOf(
+                "https://adaway.org/hosts.txt",
+                "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext"
+            )
+            val parsedDomains = mutableListOf<String>()
+            for (feedUrl in urls) {
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL(feedUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                        requestMethod = "GET"
+                        setRequestProperty("User-Agent", "AdWall-Android/1.0")
+                    }
+                    if (conn.responseCode == 200) {
+                        BufferedReader(InputStreamReader(conn.inputStream)).use { reader ->
+                            var line: String? = reader.readLine()
+                            while (line != null) {
+                                val trimmed = line!!.trim()
+                                if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+                                    val parts = trimmed.split(Regex("\\s+"))
+                                    val candidate = if (parts.size >= 2 && (parts[0] == "127.0.0.1" || parts[0] == "0.0.0.0")) {
+                                        parts[1]
+                                    } else {
+                                        parts[0]
+                                    }
+                                    if (candidate.contains('.') && candidate != "0.0.0.0" && candidate != "127.0.0.1") {
+                                        parsedDomains.add(candidate)
+                                    }
+                                }
+                                line = reader.readLine()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            if (parsedDomains.isNotEmpty()) {
+                ruleMatcher.addRemoteSyncedHosts(parsedDomains)
+                loadedCount = parsedDomains.distinct().size
+                prefs.edit().putInt(KEY_SYNCED_HOSTS_COUNT, loadedCount).apply()
+            }
+        } catch (_: Exception) {
+        } finally {
+            _telemetryState.value = _telemetryState.value.copy(
+                isSyncingHosts = false,
+                syncedRemoteDomainsCount = prefs.getInt(KEY_SYNCED_HOSTS_COUNT, loadedCount)
+            )
+        }
+        loadedCount
     }
 
     suspend fun discoverInstalledApps() = withContext(Dispatchers.IO) {
@@ -215,19 +213,10 @@ class AdWallRepository private constructor(
                 )
             }.distinctBy { it.packageName }
 
-            val fallbackApps = listOf(
-                BypassAppEntity("com.android.chrome", "Google Chrome", false),
-                BypassAppEntity("com.google.android.youtube", "YouTube", false),
-                BypassAppEntity("com.android.vending", "Google Play Store", true),
-                BypassAppEntity("com.google.android.gm", "Gmail", false),
-                BypassAppEntity("com.google.android.apps.maps", "Google Maps", false),
-                BypassAppEntity("org.mozilla.firefox", "Firefox Browser", false),
-                BypassAppEntity("com.spotify.music", "Spotify", false),
-                BypassAppEntity("com.whatsapp", "WhatsApp Messenger", true)
-            )
-            database.bypassAppDao().insertInitialApps(discovered + fallbackApps)
+            if (discovered.isNotEmpty()) {
+                database.bypassAppDao().insertInitialApps(discovered)
+            }
         } catch (_: Exception) {
-            // Safe fallback in restricted unit test environments
         }
     }
 
@@ -250,15 +239,18 @@ class AdWallRepository private constructor(
         _telemetryState.value = _telemetryState.value.copy(setupChecklistDismissed = dismissed)
     }
 
-    suspend fun recordDnsLookup(rawDomain: String, latencyMs: Int = 1): DnsMatchDecision {
-        val decision = ruleMatcher.evaluate(rawDomain)
+    fun evaluateDomainOnly(rawDomain: String): DnsMatchDecision {
+        return ruleMatcher.evaluate(rawDomain)
+    }
+
+    suspend fun logResolvedPacket(decision: DnsMatchDecision, latencyMs: Int = 1) {
         val log = DnsQueryLogEntity(
             domain = decision.domain,
             isBlocked = decision.isBlocked,
             category = decision.category,
             sourcePack = decision.sourcePack,
             timestamp = System.currentTimeMillis(),
-            latencyMs = if (decision.isBlocked) 1 else latencyMs.coerceAtLeast(3),
+            latencyMs = if (decision.isBlocked) 1 else latencyMs.coerceAtLeast(2),
             isCurrentSession = true
         )
         database.dnsQueryLogDao().insertLog(log)
@@ -280,6 +272,11 @@ class AdWallRepository private constructor(
         )
 
         pushWaveformSample(isBlocked = decision.isBlocked)
+    }
+
+    suspend fun recordDnsLookup(rawDomain: String, latencyMs: Int = 1): DnsMatchDecision {
+        val decision = ruleMatcher.evaluate(rawDomain)
+        logResolvedPacket(decision, latencyMs)
         return decision
     }
 
@@ -293,7 +290,7 @@ class AdWallRepository private constructor(
         if (isBlocked) {
             currentList.addAll(listOf(0.24f, 0.94f, 0.12f, 0.28f))
         } else {
-            currentList.add(Random.nextFloat() * 0.07f)
+            currentList.add(Random.nextFloat() * 0.05f)
         }
         while (currentList.size > 32) {
             currentList.removeAt(0)
@@ -348,8 +345,18 @@ class AdWallRepository private constructor(
         database.dnsQueryLogDao().archiveCurrentSession()
     }
 
-    suspend fun clearAllQueryHistory() {
+    suspend fun clearAllQueryHistoryAndCounters() {
         database.dnsQueryLogDao().clearAllLogs()
+        prefs.edit()
+            .putInt(KEY_ALL_TIME_BLOCKED, 0)
+            .putInt(KEY_ALL_TIME_QUERIES, 0)
+            .apply()
+        _telemetryState.value = _telemetryState.value.copy(
+            allTimeBlocked = 0,
+            allTimeQueries = 0,
+            lastBlockedDomain = ""
+        )
+        _waveformPoints.value = List(32) { 0.02f }
     }
 
     companion object {
@@ -357,6 +364,8 @@ class AdWallRepository private constructor(
         private const val KEY_ALL_TIME_BLOCKED = "all_time_blocked"
         private const val KEY_ALL_TIME_QUERIES = "all_time_queries"
         private const val KEY_SETUP_DISMISSED = "setup_checklist_dismissed"
+        private const val KEY_SAMPLE_DATA_CLEARED = "sample_data_cleared_v2"
+        private const val KEY_SYNCED_HOSTS_COUNT = "synced_hosts_count"
 
         @Volatile
         private var INSTANCE: AdWallRepository? = null

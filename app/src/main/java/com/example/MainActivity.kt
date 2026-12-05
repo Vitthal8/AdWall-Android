@@ -107,7 +107,7 @@ fun AdWallApp(
         if (result.resultCode == Activity.RESULT_OK) {
             viewModel.enableProtection()
         } else {
-            viewModel.enableProtection()
+            viewModel.disableProtection()
         }
     }
 
@@ -121,6 +121,13 @@ fun AdWallApp(
             }
         } catch (_: Exception) {
             viewModel.enableProtection()
+        }
+    }
+
+    // Automatically establish the local DNS-over-VPN tunnel on launch if status is PROTECTED
+    LaunchedEffect(Unit) {
+        if (telemetry.status == com.example.data.ProtectionStatus.PROTECTED) {
+            requestVpnAndStart()
         }
     }
 
@@ -253,7 +260,8 @@ fun AdWallApp(
                             sessionQueries = sessionQueries,
                             topBlockedDomains = topBlockedDomains,
                             categoryBreakdown = categoryBreakdown,
-                            onResetSession = viewModel::resetSessionCounters
+                            onResetSession = viewModel::resetSessionCounters,
+                            onClearAllData = viewModel::clearAllHistoryAndCounters
                         )
                     }
 

@@ -106,10 +106,10 @@ class AdWallViewModel(application: Application) : AndroidViewModel(application) 
     val waveformPoints: StateFlow<List<Float>> = repository.waveformPoints
 
     val sessionBlockedCount: StateFlow<Int> = repository.sessionBlockedCountFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 2)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val sessionQueriesCount: StateFlow<Int> = repository.sessionQueriesCountFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 16)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val recentlyBlockedLogs: StateFlow<List<DnsQueryLogEntity>> = repository.recentlyBlockedFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -434,7 +434,26 @@ class AdWallViewModel(application: Application) : AndroidViewModel(application) 
     fun resetSessionCounters() {
         viewModelScope.launch {
             repository.resetSessionStats()
-            _snackbarMessage.value = "Session counters reset"
+            _snackbarMessage.value = "Session counters reset to 0"
+        }
+    }
+
+    fun clearAllHistoryAndCounters() {
+        viewModelScope.launch {
+            repository.clearAllQueryHistoryAndCounters()
+            _snackbarMessage.value = "All sample data, logs & counters cleared to 0"
+        }
+    }
+
+    fun syncRemoteHosts() {
+        viewModelScope.launch {
+            _snackbarMessage.value = "Syncing live AdAway & Yoyo ad server lists..."
+            val count = repository.syncLiveHostsFeedIfNeeded(force = true)
+            _snackbarMessage.value = if (count > 0) {
+                "Synced $count live ad & tracker domains into memory"
+            } else {
+                "Built-in core ad & tracker rules active"
+            }
         }
     }
 

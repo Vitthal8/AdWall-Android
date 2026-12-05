@@ -25,6 +25,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 
 class AdWallVpnService : VpnService() {
 
@@ -32,6 +35,7 @@ class AdWallVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private var packetLoopJob: Job? = null
     private var pauseTimerJob: Job? = null
+    private val tunWriteLock = Any()
 
     private val repository: AdWallRepository by lazy {
         AdWallRepository.getInstance(applicationContext)
@@ -65,7 +69,6 @@ class AdWallVpnService : VpnService() {
     }
 
     private fun startLocalDnsTunnel() {
-        repository.setProtectionStatus(ProtectionStatus.PROTECTED, 0)
         packetLoopJob?.cancel()
 
         serviceScope.launch {
@@ -75,14 +78,28 @@ class AdWallVpnService : VpnService() {
             }
             vpnInterface = null
 
-            try {
+            // Ensure latest custom rules and packs are loaded in memory before intercepting packets
+            repository.syncRuleMatcher()
+
+            val establishedPfd = try {
                 val disallowedPackages = repository.getDisallowedPackages()
                 val builder = Builder()
                     .setSession("AdWall Local DNS Shield")
                     .setMtu(1500)
                     .addAddress(VPN_CLIENT_ADDRESS, 32)
+                    // Intercept virtual sinkhole DNS plus standard public DNS resolvers used by apps/browsers
                     .addDnsServer(VPN_LOCAL_DNS_SINKHOLE)
+                    .addDnsServer(UPSTREAM_DNS_PRIMARY)
+                    .addDnsServer(UPSTREAM_DNS_SECONDARY)
                     .addRoute(VPN_LOCAL_DNS_SINKHOLE, 32)
+                    .addRoute(UPSTREAM_DNS_PRIMARY, 32)
+                    .addRoute(UPSTREAM_DNS_SECONDARY, 32)
+                    .addRoute("9.9.9.9", 32)
+                    .addRoute("8.8.4.4", 32)
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    builder.setMetered(false)
+                }
 
                 // Always exclude AdWall itself from its own VPN loop, plus user-configured bypass apps
                 try {
@@ -94,40 +111,49 @@ class AdWallVpnService : VpnService() {
                     try {
                         builder.addDisallowedApplication(pkg)
                     } catch (_: Exception) {
-                        // Ignore packages not currently installed on device
                     }
                 }
 
-                vpnInterface = builder.establish()
+                builder.establish()
             } catch (_: Exception) {
-                // If establish() returns null in headless container or without system dialog,
-                // keep logical DNS protection active so user can still inspect and test rules.
+                null
             }
 
-            val descriptor = vpnInterface?.fileDescriptor
-            if (descriptor != null) {
-                packetLoopJob = serviceScope.launch(Dispatchers.IO) {
-                    val inputStream = FileInputStream(descriptor)
-                    val outputStream = FileOutputStream(descriptor)
-                    val buffer = ByteArray(32767)
+            vpnInterface = establishedPfd
+            repository.setProtectionStatus(ProtectionStatus.PROTECTED, 0)
 
-                    while (isActive && repository.telemetryState.value.status == ProtectionStatus.PROTECTED) {
-                        val readBytes = try {
-                            inputStream.read(buffer)
-                        } catch (_: Exception) {
-                            -1
-                        }
-                        if (readBytes <= 0) {
-                            delay(20)
-                            continue
-                        }
-                        val parsedQuery = DnsPacketParser.parseIpv4UdpDnsQuery(buffer, readBytes)
-                        if (parsedQuery != null) {
-                            val decision = repository.recordDnsLookup(parsedQuery.domain)
-                            if (decision.isBlocked) {
-                                val sinkholePacket =
-                                    DnsPacketParser.buildSinkholeIpv4Response(buffer, readBytes)
-                                if (sinkholePacket != null) {
+            val descriptor = establishedPfd?.fileDescriptor ?: return@launch
+
+            packetLoopJob = serviceScope.launch(Dispatchers.IO) {
+                val inputStream = FileInputStream(descriptor)
+                val outputStream = FileOutputStream(descriptor)
+                val buffer = ByteArray(32767)
+
+                while (isActive && repository.telemetryState.value.status == ProtectionStatus.PROTECTED) {
+                    val readBytes = try {
+                        inputStream.read(buffer)
+                    } catch (_: Exception) {
+                        -1
+                    }
+                    if (readBytes <= 0) {
+                        delay(5)
+                        continue
+                    }
+
+                    val packetCopy = buffer.copyOf(readBytes)
+                    val parsedQuery = DnsPacketParser.parseIpv4UdpDnsQuery(packetCopy, readBytes)
+                        ?: continue
+
+                    // Handle each DNS query concurrently so upstream network lookups never stall the TUN loop
+                    launch(Dispatchers.IO) {
+                        val startTime = System.currentTimeMillis()
+                        val decision = repository.evaluateDomainOnly(parsedQuery.domain)
+
+                        if (decision.isBlocked) {
+                            val sinkholePacket =
+                                DnsPacketParser.buildSinkholeIpv4Response(packetCopy, readBytes)
+                            if (sinkholePacket != null) {
+                                synchronized(tunWriteLock) {
                                     try {
                                         outputStream.write(sinkholePacket)
                                         outputStream.flush()
@@ -135,11 +161,71 @@ class AdWallVpnService : VpnService() {
                                     }
                                 }
                             }
+                            repository.logResolvedPacket(decision, latencyMs = 1)
+                        } else {
+                            // Forward allowed DNS query to real upstream DNS resolver using a VPN-protected socket
+                            val rawDnsQuery = DnsPacketParser.extractDnsPayload(packetCopy, parsedQuery)
+                            val upstreamResponse = forwardDnsQueryToUpstream(rawDnsQuery)
+                            val elapsed = (System.currentTimeMillis() - startTime).toInt().coerceAtLeast(2)
+
+                            if (upstreamResponse != null) {
+                                val wrappedPacket = DnsPacketParser.buildUpstreamIpv4Response(
+                                    requestPacket = packetCopy,
+                                    ipHeaderLength = parsedQuery.ipHeaderLength,
+                                    dnsResponsePayload = upstreamResponse,
+                                    dnsResponseLength = upstreamResponse.size
+                                )
+                                synchronized(tunWriteLock) {
+                                    try {
+                                        outputStream.write(wrappedPacket)
+                                        outputStream.flush()
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            }
+                            repository.logResolvedPacket(decision, latencyMs = elapsed)
                         }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Forwards an allowed DNS query payload to upstream DNS (1.1.1.1 with fallback to 8.8.8.8)
+     * over a DatagramSocket protected by VpnService.protect(socket) so it bypasses the VPN tunnel.
+     */
+    private fun forwardDnsQueryToUpstream(dnsQueryPayload: ByteArray): ByteArray? {
+        val upstreams = listOf(UPSTREAM_DNS_PRIMARY, UPSTREAM_DNS_SECONDARY)
+        for (serverIp in upstreams) {
+            var socket: DatagramSocket? = null
+            try {
+                socket = DatagramSocket()
+                // Critical: protect socket so upstream DNS packet goes out over physical Wi-Fi/Cellular
+                protect(socket)
+                socket.soTimeout = 2500
+
+                val serverAddr = InetAddress.getByName(serverIp)
+                val outPacket = DatagramPacket(dnsQueryPayload, dnsQueryPayload.size, serverAddr, 53)
+                socket.send(outPacket)
+
+                val respBuf = ByteArray(4096)
+                val inPacket = DatagramPacket(respBuf, respBuf.size)
+                socket.receive(inPacket)
+
+                if (inPacket.length > 0) {
+                    return respBuf.copyOf(inPacket.length)
+                }
+            } catch (_: Exception) {
+                // Try secondary upstream resolver
+            } finally {
+                try {
+                    socket?.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return null
     }
 
     private fun pauseProtectionWithTimer(durationSeconds: Int) {
@@ -217,7 +303,6 @@ class AdWallVpnService : VpnService() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (_: Exception) {
-            // Safe guard if notification services are restricted during unit tests
         }
     }
 
@@ -244,5 +329,7 @@ class AdWallVpnService : VpnService() {
         private const val NOTIFICATION_ID = 4102
         private const val VPN_CLIENT_ADDRESS = "10.111.222.1"
         private const val VPN_LOCAL_DNS_SINKHOLE = "10.111.222.2"
+        private const val UPSTREAM_DNS_PRIMARY = "1.1.1.1"
+        private const val UPSTREAM_DNS_SECONDARY = "8.8.8.8"
     }
 }

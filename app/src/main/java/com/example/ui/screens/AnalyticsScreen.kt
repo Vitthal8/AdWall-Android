@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -60,6 +61,7 @@ fun AnalyticsScreen(
     topBlockedDomains: List<DomainBlockCount>,
     categoryBreakdown: List<CategoryBlockCount>,
     onResetSession: () -> Unit,
+    onClearAllData: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -70,13 +72,13 @@ fun AnalyticsScreen(
 
     val dailyTrendSamples = remember(telemetry.allTimeBlocked) {
         listOf(
-            "Mon" to 340,
-            "Tue" to 412,
-            "Wed" to 385,
-            "Thu" to 470,
-            "Fri" to 368,
-            "Sat" to 395,
-            "Today" to (339 + (telemetry.allTimeBlocked - 2709).coerceAtLeast(0))
+            "Mon" to 0,
+            "Tue" to 0,
+            "Wed" to 0,
+            "Thu" to 0,
+            "Fri" to 0,
+            "Sat" to 0,
+            "Today" to telemetry.allTimeBlocked.coerceAtLeast(0)
         )
     }
 
@@ -138,14 +140,14 @@ fun AnalyticsScreen(
                         )
                     )
                     Text(
-                        text = "1.9 MB saved",
+                        text = "Real-time telemetry",
                         style = MaterialTheme.typography.bodySmall.copy(color = AdWallTextSecondary)
                     )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                val maxCount = (dailyTrendSamples.maxOfOrNull { it.second } ?: 500).coerceAtLeast(1)
+                val maxCount = (dailyTrendSamples.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
 
                 Canvas(
                     modifier = Modifier
@@ -157,7 +159,7 @@ fun AnalyticsScreen(
                     val barWidth = (slotWidth * 0.42f).coerceAtMost(26.dp.toPx())
 
                     dailyTrendSamples.forEachIndexed { index, (_, count) ->
-                        val ratio = (count.toFloat() / maxCount.toFloat()).coerceIn(0.12f, 1f)
+                        val ratio = if (count == 0) 0.04f else (count.toFloat() / maxCount.toFloat()).coerceIn(0.12f, 1f)
                         val barHeight = size.height * ratio
                         val x = index * slotWidth + (slotWidth - barWidth) / 2f
                         val y = size.height - barHeight
@@ -170,7 +172,7 @@ fun AnalyticsScreen(
                         )
 
                         drawRoundRect(
-                            color = AdWallTealPrimary,
+                            color = if (count > 0) AdWallTealPrimary else AdWallNeutralBorder,
                             topLeft = Offset(x, y),
                             size = Size(barWidth, barHeight),
                             cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
@@ -229,48 +231,55 @@ fun AnalyticsScreen(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
 
-                val maxDomainHits = (topBlockedDomains.maxOfOrNull { it.blockCount } ?: 1).coerceAtLeast(1)
+                if (topBlockedDomains.isEmpty()) {
+                    Text(
+                        text = "No blocked domains logged yet. Browse apps or websites while Shield is Protected.",
+                        style = MaterialTheme.typography.bodySmall.copy(color = AdWallTextSecondary)
+                    )
+                } else {
+                    val maxDomainHits = (topBlockedDomains.maxOfOrNull { it.blockCount } ?: 1).coerceAtLeast(1)
 
-                topBlockedDomains.forEachIndexed { idx, item ->
-                    val progress = (item.blockCount.toFloat() / maxDomainHits.toFloat()).coerceIn(0.08f, 1f)
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = item.domain,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    color = AdWallTextPrimary,
-                                    fontSize = 13.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${item.blockCount}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    color = AdWallTextSecondary
+                    topBlockedDomains.forEachIndexed { idx, item ->
+                        val progress = (item.blockCount.toFloat() / maxDomainHits.toFloat()).coerceIn(0.08f, 1f)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = item.domain,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        color = AdWallTextPrimary,
+                                        fontSize = 13.sp
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${item.blockCount}",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        color = AdWallTextSecondary
+                                    )
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(5.dp))
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                color = AdWallTealPrimary,
+                                trackColor = AdWallCardSurfaceElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
                             )
                         }
-                        Spacer(modifier = Modifier.height(5.dp))
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            color = AdWallTealPrimary,
-                            trackColor = AdWallCardSurfaceElevated,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                        )
-                    }
-                    if (idx < topBlockedDomains.lastIndex) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                        if (idx < topBlockedDomains.lastIndex) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
                     }
                 }
             }
@@ -298,33 +307,40 @@ fun AnalyticsScreen(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
 
-                val totalCategoryHits = categoryBreakdown.sumOf { it.blockCount }.coerceAtLeast(1)
-                categoryBreakdown.forEach { cat ->
-                    val share = ((cat.blockCount.toFloat() / totalCategoryHits.toFloat()) * 100).toInt()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 5.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(AdWallTextPrimary)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
+                if (categoryBreakdown.isEmpty()) {
+                    Text(
+                        text = "No category breakdowns recorded yet.",
+                        style = MaterialTheme.typography.bodySmall.copy(color = AdWallTextSecondary)
+                    )
+                } else {
+                    val totalCategoryHits = categoryBreakdown.sumOf { it.blockCount }.coerceAtLeast(1)
+                    categoryBreakdown.forEach { cat ->
+                        val share = ((cat.blockCount.toFloat() / totalCategoryHits.toFloat()) * 100).toInt()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(AdWallTextPrimary)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = cat.category,
+                                    style = MaterialTheme.typography.bodyMedium.copy(color = AdWallTextPrimary)
+                                )
+                            }
                             Text(
-                                text = cat.category,
-                                style = MaterialTheme.typography.bodyMedium.copy(color = AdWallTextPrimary)
+                                text = "${cat.blockCount} ($share%)",
+                                style = MaterialTheme.typography.bodySmall.copy(color = AdWallTextSecondary)
                             )
                         }
-                        Text(
-                            text = "${cat.blockCount} ($share%)",
-                            style = MaterialTheme.typography.bodySmall.copy(color = AdWallTextSecondary)
-                        )
                     }
                 }
             }
@@ -334,17 +350,15 @@ fun AnalyticsScreen(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Session: $sessionBlocked / $sessionQueries",
-                style = MaterialTheme.typography.bodySmall.copy(color = AdWallTextMuted)
-            )
             OutlinedButton(
                 onClick = onResetSession,
                 shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.testTag("reset_session_stats_button")
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("reset_session_stats_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.Refresh,
@@ -354,6 +368,23 @@ fun AnalyticsScreen(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Reset Session", color = AdWallTextPrimary, fontSize = 12.sp)
+            }
+
+            OutlinedButton(
+                onClick = onClearAllData,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("clear_all_stats_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Clear all logs and stats",
+                    tint = AdWallTextPrimary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Clear All Data", color = AdWallTextPrimary, fontSize = 12.sp)
             }
         }
 

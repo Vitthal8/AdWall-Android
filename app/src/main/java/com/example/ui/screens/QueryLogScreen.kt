@@ -87,6 +87,7 @@ fun QueryLogScreen(
     topBlockedDomains: List<DomainBlockCount>,
     categoryBreakdown: List<CategoryBlockCount>,
     onResetSession: () -> Unit,
+    onClearAllData: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -122,7 +123,8 @@ fun QueryLogScreen(
                 sessionQueries = sessionQueries,
                 topBlockedDomains = topBlockedDomains,
                 categoryBreakdown = categoryBreakdown,
-                onResetSession = onResetSession
+                onResetSession = onResetSession,
+                onClearAllData = onClearAllData
             )
         } else {
             LiveQueriesListContent(
