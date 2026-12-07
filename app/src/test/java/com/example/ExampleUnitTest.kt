@@ -40,8 +40,26 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun `dns rule matcher never blocks essential connectivity domains like whatsapp or mtalk`() {
+        val matcher = DnsRuleMatcher()
+
+        val criticalDomains = listOf(
+            "mtalk.google.com",
+            "g.whatsapp.net",
+            "graph.facebook.com",
+            "locationhistoryaggregates-pa.googleapis.com",
+            "www.youtube.com",
+            "connectivitycheck.gstatic.com"
+        )
+
+        for (domain in criticalDomains) {
+            val decision = matcher.evaluate(domain)
+            assertFalse("Essential domain $domain must never be blocked", decision.isBlocked)
+        }
+    }
+
+    @Test
     fun `dns packet parser extracts domain and synthesizes 0_0_0_0 sinkhole response`() {
-        // Minimal valid IPv4 + UDP (port 53) + DNS query packet for "ads.com"
         val packet = byteArrayOf(
             // IPv4 Header (20 bytes)
             0x45, 0x00, 0x00, 0x35, 0x12, 0x34, 0x00, 0x00, 0x40, 0x11, 0x00, 0x00,
@@ -65,7 +83,6 @@ class ExampleUnitTest {
 
         val sinkholeResponse = DnsPacketParser.buildSinkholeIpv4Response(packet, packet.size)
         assertNotNull(sinkholeResponse)
-        // Last 4 bytes of A-record answer must be 0.0.0.0
         val resp = sinkholeResponse!!
         assertEquals(0.toByte(), resp[resp.size - 4])
         assertEquals(0.toByte(), resp[resp.size - 3])

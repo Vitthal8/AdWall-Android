@@ -58,8 +58,6 @@ import com.example.ui.theme.AdWallTextMuted
 import com.example.ui.theme.AdWallTextPrimary
 import com.example.ui.theme.AdWallTextSecondary
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import java.text.NumberFormat
-import java.util.Locale
 
 @Composable
 fun RulesAndListsScreen(
@@ -78,11 +76,6 @@ fun RulesAndListsScreen(
 ) {
     var domainInput by remember { mutableStateOf("") }
     var noteInput by remember { mutableStateOf("") }
-
-    val totalActiveDomains = remember(blocklistPacks) {
-        val sum = blocklistPacks.filter { it.isEnabled }.sumOf { it.domainCount }
-        NumberFormat.getNumberInstance(Locale.US).format(sum)
-    }
 
     val allowRules = remember(customRules) {
         customRules.filter { it.ruleType.equals(RuleType.ALLOW.name, ignoreCase = true) }
@@ -108,11 +101,15 @@ fun RulesAndListsScreen(
                     fontWeight = FontWeight.Bold
                 )
             )
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "$totalActiveDomains active rules • ${bypassApps.count { it.isBypassed }} apps bypassed",
-                style = MaterialTheme.typography.bodySmall.copy(color = AdWallTextSecondary)
+                text = "AdWall filters with these open blocklists. Thanks to their maintainers.",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    color = AdWallTextSecondary,
+                    fontSize = 14.5.sp
+                )
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             MinimalSegmentedSwitch(
                 options = listOf(
@@ -134,7 +131,7 @@ fun RulesAndListsScreen(
                         .padding(horizontal = 24.dp)
                         .testTag("curated_blocklists_list"),
                     contentPadding = PaddingValues(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(blocklistPacks, key = { it.id }) { pack ->
                         BlocklistPackCard(
@@ -295,46 +292,44 @@ fun RulesAndListsScreen(
     }
 }
 
+/**
+ * Matches the clean reference screenshot card layout for open blocklists:
+ * Bold title ("OISD", "AdGuard DNS filter", "EasyList", etc.) + license subtitle ("GPL-3.0", "MIT", etc.)
+ * with a clean toggle switch on the right.
+ */
 @Composable
 private fun BlocklistPackCard(
     pack: BlocklistPackEntity,
     onToggle: (Boolean) -> Unit
 ) {
-    val formattedCount = remember(pack.domainCount) {
-        NumberFormat.getNumberInstance(Locale.US).format(pack.domainCount)
-    }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(AdWallCardSurface)
             .border(
                 width = 1.dp,
                 color = if (pack.isEnabled) AdWallTealBorder else AdWallNeutralBorder,
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(16.dp)
             )
-            .padding(16.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = pack.title,
-                style = MaterialTheme.typography.titleMedium.copy(
+                style = MaterialTheme.typography.titleLarge.copy(
                     color = AdWallTextPrimary,
-                    fontSize = 15.sp
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = pack.description,
-                style = MaterialTheme.typography.bodySmall.copy(color = AdWallTextSecondary)
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "$formattedCount domains • ${pack.category}",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    color = if (pack.isEnabled) AdWallTextPrimary else AdWallTextMuted
+                text = pack.description,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    color = AdWallTextSecondary,
+                    fontSize = 13.5.sp
                 )
             )
         }

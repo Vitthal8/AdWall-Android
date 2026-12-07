@@ -44,7 +44,7 @@ class AdWallRepository private constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("adwall_prefs_v2", Context.MODE_PRIVATE)
+        context.getSharedPreferences("adwall_prefs_v3", Context.MODE_PRIVATE)
 
     val ruleMatcher = DnsRuleMatcher()
 
@@ -62,7 +62,6 @@ class AdWallRepository private constructor(
     )
     val telemetryState: StateFlow<ProtectionTelemetryState> = _telemetryState.asStateFlow()
 
-    // Pulsing waveform buffer (32 points representing live DNS activity & blocked spikes)
     private val _waveformPoints = MutableStateFlow(
         List(32) { 0.02f }
     )
@@ -100,24 +99,24 @@ class AdWallRepository private constructor(
     }
 
     private suspend fun seedInitialDataIfNeeded() {
-        // One-time cleanup of any legacy sample data from v1 so fresh installs start at 0 / 0
-        val cleanedSampleData = prefs.getBoolean(KEY_SAMPLE_DATA_CLEARED, false)
-        if (!cleanedSampleData) {
-            database.dnsQueryLogDao().clearAllLogs()
-            prefs.edit()
-                .putInt(KEY_ALL_TIME_BLOCKED, 0)
-                .putInt(KEY_ALL_TIME_QUERIES, 0)
-                .putBoolean(KEY_SAMPLE_DATA_CLEARED, true)
-                .apply()
-            _telemetryState.value = _telemetryState.value.copy(
-                allTimeBlocked = 0,
-                allTimeQueries = 0
-            )
-        }
-
-        val existingPacks = database.blocklistPackDao().getAllPacksImmediate()
-        if (existingPacks.isEmpty()) {
+        val migratedV3 = prefs.getBoolean(KEY_OPEN_BLOCKLISTS_MIGRATED_V3, false)
+        if (!migratedV3) {
+            // Replace old blocklist pack rows with the exact 7 open blocklists from the reference screenshot:
+            // OISD, AdGuard DNS filter, EasyList, EasyPrivacy, ShadowWhisperer Tracking, NoTrack Malware (quidsup), NoCoin
+            val existingPacks = database.blocklistPackDao().getAllPacksImmediate()
+            val expectedIds = DnsRuleMatcher.DEFAULT_BLOCKLIST_PACKS.map { it.id }.toSet()
+            if (existingPacks.map { it.id }.toSet() != expectedIds) {
+                database.clearAllTables()
+            }
             database.blocklistPackDao().insertPacks(DnsRuleMatcher.DEFAULT_BLOCKLIST_PACKS)
+            prefs.edit()
+                .putBoolean(KEY_OPEN_BLOCKLISTS_MIGRATED_V3, true)
+                .apply()
+        } else {
+            val existingPacks = database.blocklistPackDao().getAllPacksImmediate()
+            if (existingPacks.isEmpty()) {
+                database.blocklistPackDao().insertPacks(DnsRuleMatcher.DEFAULT_BLOCKLIST_PACKS)
+            }
         }
 
         discoverInstalledApps()
@@ -133,23 +132,53 @@ class AdWallRepository private constructor(
     }
 
     /**
-     * Downloads real live AdAway hosts entries in the background so new device installations
-     * automatically have thousands of up-to-date mobile ad servers in memory.
+     * Downloads real live open blocklists matching the 7 reference lists
+     * (OISD small, ShadowWhisperer Tracking, NoTrack Malware, NoCoin) in the background.
      */
     suspend fun syncLiveHostsFeedIfNeeded(force: Boolean = false): Int = withContext(Dispatchers.IO) {
         if (_telemetryState.value.isSyncingHosts && !force) return@withContext 0
         _telemetryState.value = _telemetryState.value.copy(isSyncingHosts = true)
         var loadedCount = 0
         try {
-            val urls = listOf(
-                "https://adaway.org/hosts.txt",
-                "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext"
+            data class FeedSpec(
+                val url: String,
+                val packId: String,
+                val packTitle: String,
+                val category: String
             )
-            val parsedDomains = mutableListOf<String>()
-            for (feedUrl in urls) {
+
+            val feeds = listOf(
+                FeedSpec(
+                    url = "https://raw.githubusercontent.com/hoshsadiq/adblock-nocoin-list/master/hosts.txt",
+                    packId = DnsRuleMatcher.PACK_NOCOIN,
+                    packTitle = "NoCoin",
+                    category = "Malware"
+                ),
+                FeedSpec(
+                    url = "https://gitlab.com/quidsup/notrack-blocklists/-/raw/master/malware.hosts",
+                    packId = DnsRuleMatcher.PACK_NOTRACK_MALWARE,
+                    packTitle = "NoTrack Malware (quidsup)",
+                    category = "Malware"
+                ),
+                FeedSpec(
+                    url = "https://raw.githubusercontent.com/ShadowWhisperer/BlockLists/master/Lists/Tracking",
+                    packId = DnsRuleMatcher.PACK_SHADOWWHISPERER,
+                    packTitle = "ShadowWhisperer Tracking",
+                    category = "Trackers"
+                ),
+                FeedSpec(
+                    url = "https://small.oisd.nl/domainswild2",
+                    packId = DnsRuleMatcher.PACK_OISD,
+                    packTitle = "OISD",
+                    category = "Ads"
+                )
+            )
+
+            for (feed in feeds) {
                 var conn: HttpURLConnection? = null
                 try {
-                    conn = (URL(feedUrl).openConnection() as HttpURLConnection).apply {
+                    val parsedDomains = mutableListOf<String>()
+                    conn = (URL(feed.url).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 5000
                         readTimeout = 5000
                         requestMethod = "GET"
@@ -158,9 +187,10 @@ class AdWallRepository private constructor(
                     if (conn.responseCode == 200) {
                         BufferedReader(InputStreamReader(conn.inputStream)).use { reader ->
                             var line: String? = reader.readLine()
-                            while (line != null) {
+                            var lineCount = 0
+                            while (line != null && lineCount < 35000) {
                                 val trimmed = line!!.trim()
-                                if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+                                if (trimmed.isNotEmpty() && !trimmed.startsWith("#") && !trimmed.startsWith("!")) {
                                     val parts = trimmed.split(Regex("\\s+"))
                                     val candidate = if (parts.size >= 2 && (parts[0] == "127.0.0.1" || parts[0] == "0.0.0.0")) {
                                         parts[1]
@@ -169,20 +199,28 @@ class AdWallRepository private constructor(
                                     }
                                     if (candidate.contains('.') && candidate != "0.0.0.0" && candidate != "127.0.0.1") {
                                         parsedDomains.add(candidate)
+                                        lineCount++
                                     }
                                 }
                                 line = reader.readLine()
                             }
                         }
                     }
+                    if (parsedDomains.isNotEmpty()) {
+                        loadedCount += ruleMatcher.addRemoteSyncedHosts(
+                            hosts = parsedDomains,
+                            packId = feed.packId,
+                            packTitle = feed.packTitle,
+                            category = feed.category
+                        )
+                    }
                 } catch (_: Exception) {
                 } finally {
                     conn?.disconnect()
                 }
             }
-            if (parsedDomains.isNotEmpty()) {
-                ruleMatcher.addRemoteSyncedHosts(parsedDomains)
-                loadedCount = parsedDomains.distinct().size
+
+            if (loadedCount > 0) {
                 prefs.edit().putInt(KEY_SYNCED_HOSTS_COUNT, loadedCount).apply()
             }
         } catch (_: Exception) {
@@ -364,7 +402,7 @@ class AdWallRepository private constructor(
         private const val KEY_ALL_TIME_BLOCKED = "all_time_blocked"
         private const val KEY_ALL_TIME_QUERIES = "all_time_queries"
         private const val KEY_SETUP_DISMISSED = "setup_checklist_dismissed"
-        private const val KEY_SAMPLE_DATA_CLEARED = "sample_data_cleared_v2"
+        private const val KEY_OPEN_BLOCKLISTS_MIGRATED_V3 = "open_blocklists_migrated_v3"
         private const val KEY_SYNCED_HOSTS_COUNT = "synced_hosts_count"
 
         @Volatile

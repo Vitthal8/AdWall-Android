@@ -45,7 +45,7 @@ class AdWallVpnService : VpnService() {
         when (intent?.action) {
             ACTION_START_VPN -> {
                 pauseTimerJob?.cancel()
-                startForegroundShieldNotification("Protected • Trackers & malware domains blocked")
+                startForegroundShieldNotification("Protected • OISD & AdGuard DNS active")
                 startLocalDnsTunnel()
             }
             ACTION_PAUSE_VPN -> {
@@ -78,7 +78,7 @@ class AdWallVpnService : VpnService() {
             }
             vpnInterface = null
 
-            // Ensure latest custom rules and packs are loaded in memory before intercepting packets
+            // Sync custom rules and open blocklists before establishing the tunnel
             repository.syncRuleMatcher()
 
             val establishedPfd = try {
@@ -86,16 +86,14 @@ class AdWallVpnService : VpnService() {
                 val builder = Builder()
                     .setSession("AdWall Local DNS Shield")
                     .setMtu(1500)
+                    // Local virtual TUN interface address
                     .addAddress(VPN_CLIENT_ADDRESS, 32)
-                    // Intercept virtual sinkhole DNS plus standard public DNS resolvers used by apps/browsers
+                    // IMPORTANT: Only route the virtual local DNS IP (10.111.222.2/32) into the TUN interface.
+                    // Do NOT route 1.1.1.1 or 8.8.8.8 into the TUN interface so that upstream UDP sockets
+                    // and all normal TCP/HTTPS app traffic (WhatsApp, Google, YouTube, browsers) flow
+                    // directly over the physical Wi-Fi / Mobile Data interface without ever looping or dropping!
                     .addDnsServer(VPN_LOCAL_DNS_SINKHOLE)
-                    .addDnsServer(UPSTREAM_DNS_PRIMARY)
-                    .addDnsServer(UPSTREAM_DNS_SECONDARY)
                     .addRoute(VPN_LOCAL_DNS_SINKHOLE, 32)
-                    .addRoute(UPSTREAM_DNS_PRIMARY, 32)
-                    .addRoute(UPSTREAM_DNS_SECONDARY, 32)
-                    .addRoute("9.9.9.9", 32)
-                    .addRoute("8.8.4.4", 32)
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     builder.setMetered(false)
@@ -136,7 +134,7 @@ class AdWallVpnService : VpnService() {
                         -1
                     }
                     if (readBytes <= 0) {
-                        delay(5)
+                        delay(4)
                         continue
                     }
 
@@ -144,7 +142,7 @@ class AdWallVpnService : VpnService() {
                     val parsedQuery = DnsPacketParser.parseIpv4UdpDnsQuery(packetCopy, readBytes)
                         ?: continue
 
-                    // Handle each DNS query concurrently so upstream network lookups never stall the TUN loop
+                    // Resolve each DNS query concurrently so no single slow domain can block internet traffic
                     launch(Dispatchers.IO) {
                         val startTime = System.currentTimeMillis()
                         val decision = repository.evaluateDomainOnly(parsedQuery.domain)
@@ -163,7 +161,7 @@ class AdWallVpnService : VpnService() {
                             }
                             repository.logResolvedPacket(decision, latencyMs = 1)
                         } else {
-                            // Forward allowed DNS query to real upstream DNS resolver using a VPN-protected socket
+                            // Forward allowed DNS query to fast upstream DNS resolvers using a protected socket
                             val rawDnsQuery = DnsPacketParser.extractDnsPayload(packetCopy, parsedQuery)
                             val upstreamResponse = forwardDnsQueryToUpstream(rawDnsQuery)
                             val elapsed = (System.currentTimeMillis() - startTime).toInt().coerceAtLeast(2)
@@ -192,18 +190,17 @@ class AdWallVpnService : VpnService() {
     }
 
     /**
-     * Forwards an allowed DNS query payload to upstream DNS (1.1.1.1 with fallback to 8.8.8.8)
-     * over a DatagramSocket protected by VpnService.protect(socket) so it bypasses the VPN tunnel.
+     * Forwards an allowed DNS query payload to upstream DNS (1.1.1.1, 8.8.8.8, 9.9.9.9)
+     * over a DatagramSocket protected by VpnService.protect(socket).
      */
     private fun forwardDnsQueryToUpstream(dnsQueryPayload: ByteArray): ByteArray? {
-        val upstreams = listOf(UPSTREAM_DNS_PRIMARY, UPSTREAM_DNS_SECONDARY)
+        val upstreams = listOf(UPSTREAM_DNS_CLOUDFLARE, UPSTREAM_DNS_GOOGLE, UPSTREAM_DNS_QUAD9)
         for (serverIp in upstreams) {
             var socket: DatagramSocket? = null
             try {
                 socket = DatagramSocket()
-                // Critical: protect socket so upstream DNS packet goes out over physical Wi-Fi/Cellular
                 protect(socket)
-                socket.soTimeout = 2500
+                socket.soTimeout = 1800
 
                 val serverAddr = InetAddress.getByName(serverIp)
                 val outPacket = DatagramPacket(dnsQueryPayload, dnsQueryPayload.size, serverAddr, 53)
@@ -217,7 +214,7 @@ class AdWallVpnService : VpnService() {
                     return respBuf.copyOf(inPacket.length)
                 }
             } catch (_: Exception) {
-                // Try secondary upstream resolver
+                // Try next upstream resolver immediately
             } finally {
                 try {
                     socket?.close()
@@ -242,7 +239,7 @@ class AdWallVpnService : VpnService() {
                 repository.updatePauseCountdown(remaining)
             }
             if (isActive) {
-                startForegroundShieldNotification("Protected • Trackers & malware domains blocked")
+                startForegroundShieldNotification("Protected • OISD & AdGuard DNS active")
                 startLocalDnsTunnel()
             }
         }
@@ -329,7 +326,8 @@ class AdWallVpnService : VpnService() {
         private const val NOTIFICATION_ID = 4102
         private const val VPN_CLIENT_ADDRESS = "10.111.222.1"
         private const val VPN_LOCAL_DNS_SINKHOLE = "10.111.222.2"
-        private const val UPSTREAM_DNS_PRIMARY = "1.1.1.1"
-        private const val UPSTREAM_DNS_SECONDARY = "8.8.8.8"
+        private const val UPSTREAM_DNS_CLOUDFLARE = "1.1.1.1"
+        private const val UPSTREAM_DNS_GOOGLE = "8.8.8.8"
+        private const val UPSTREAM_DNS_QUAD9 = "9.9.9.9"
     }
 }

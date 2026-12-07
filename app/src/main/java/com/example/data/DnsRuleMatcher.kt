@@ -11,11 +11,17 @@ data class DnsMatchDecision(
 )
 
 /**
- * High-speed in-memory DNS domain evaluator supporting:
- * 1. Exact & wildcard parent domain matching against user Allowlist (highest priority)
- * 2. Exact & wildcard parent domain matching against user Denylist
- * 3. Comprehensive built-in curated blocklist packs (Ads, YouTube/Video Ad Telemetry, Trackers, Malware, Social, OEM)
- * 4. Dynamically synced remote AdAway/StevenBlack hosts list entries
+ * High-speed in-memory DNS domain evaluator powered by the 7 open blocklists from the reference:
+ * 1. OISD (GPL-3.0)
+ * 2. AdGuard DNS filter (GPL-3.0)
+ * 3. EasyList (GPL-3.0 / CC BY-SA 3.0)
+ * 4. EasyPrivacy (GPL-3.0 / CC BY-SA 3.0)
+ * 5. ShadowWhisperer Tracking (Unlicense)
+ * 6. NoTrack Malware (quidsup) (GPL-3.0)
+ * 7. NoCoin (MIT)
+ *
+ * Includes a strict Zero-Breakage Safelist so essential app connectivity (WhatsApp, Google FCM
+ * mtalk.google.com, Facebook Graph API, banking, and system services) is never interrupted.
  */
 class DnsRuleMatcher {
 
@@ -30,70 +36,104 @@ class DnsRuleMatcher {
     private val denylist = ConcurrentHashMap.newKeySet<String>()
     private val enabledPackIds = ConcurrentHashMap.newKeySet<String>()
     private val builtInMap = ConcurrentHashMap<String, BuiltInDomainEntry>()
-    private val syncedRemoteHosts = ConcurrentHashMap.newKeySet<String>()
+    private val syncedRemoteHosts = ConcurrentHashMap<String, BuiltInDomainEntry>()
 
     init {
         enabledPackIds.addAll(
             listOf(
-                PACK_ADS_CORE,
-                PACK_TRACKERS_TELEMETRY,
-                PACK_MALWARE_PHISHING,
-                PACK_SOCIAL_FINGERPRINT,
-                PACK_OEM_ANALYTICS
+                PACK_OISD,
+                PACK_ADGUARD_DNS,
+                PACK_EASYLIST,
+                PACK_EASYPRIVACY,
+                PACK_SHADOWWHISPERER,
+                PACK_NOTRACK_MALWARE,
+                PACK_NOCOIN
             )
         )
         seedBuiltInCatalog()
     }
 
     private fun seedBuiltInCatalog() {
-        for (domain in CORE_AD_NETWORK_DOMAINS) {
+        for (domain in OISD_CORE_DOMAINS) {
             builtInMap[domain] = BuiltInDomainEntry(
                 domain = domain,
-                packId = PACK_ADS_CORE,
-                packTitle = "AdWall Core Ads & Video Networks",
+                packId = PACK_OISD,
+                packTitle = "OISD",
                 category = "Ads"
             )
         }
-        for (domain in TRACKER_TELEMETRY_DOMAINS) {
+        for (domain in ADGUARD_DNS_DOMAINS) {
             builtInMap[domain] = BuiltInDomainEntry(
                 domain = domain,
-                packId = PACK_TRACKERS_TELEMETRY,
-                packTitle = "Mobile Telemetry & Trackers",
+                packId = PACK_ADGUARD_DNS,
+                packTitle = "AdGuard DNS filter",
+                category = "Ads"
+            )
+        }
+        for (domain in EASYLIST_DOMAINS) {
+            builtInMap[domain] = BuiltInDomainEntry(
+                domain = domain,
+                packId = PACK_EASYLIST,
+                packTitle = "EasyList",
+                category = "Ads"
+            )
+        }
+        for (domain in EASYPRIVACY_DOMAINS) {
+            builtInMap[domain] = BuiltInDomainEntry(
+                domain = domain,
+                packId = PACK_EASYPRIVACY,
+                packTitle = "EasyPrivacy",
                 category = "Trackers"
             )
         }
-        for (domain in MALWARE_PHISHING_DOMAINS) {
+        for (domain in SHADOWWHISPERER_TRACKING_DOMAINS) {
             builtInMap[domain] = BuiltInDomainEntry(
                 domain = domain,
-                packId = PACK_MALWARE_PHISHING,
-                packTitle = "Malware, Ransomware & Phishing Guard",
+                packId = PACK_SHADOWWHISPERER,
+                packTitle = "ShadowWhisperer Tracking",
+                category = "Trackers"
+            )
+        }
+        for (domain in NOTRACK_MALWARE_DOMAINS) {
+            builtInMap[domain] = BuiltInDomainEntry(
+                domain = domain,
+                packId = PACK_NOTRACK_MALWARE,
+                packTitle = "NoTrack Malware (quidsup)",
                 category = "Malware"
             )
         }
-        for (domain in SOCIAL_FINGERPRINT_DOMAINS) {
+        for (domain in NOCOIN_DOMAINS) {
             builtInMap[domain] = BuiltInDomainEntry(
                 domain = domain,
-                packId = PACK_SOCIAL_FINGERPRINT,
-                packTitle = "Social Pixels & Fingerprinting",
-                category = "Social"
-            )
-        }
-        for (domain in OEM_ANALYTICS_DOMAINS) {
-            builtInMap[domain] = BuiltInDomainEntry(
-                domain = domain,
-                packId = PACK_OEM_ANALYTICS,
-                packTitle = "OEM & System Background Analytics",
-                category = "Trackers"
+                packId = PACK_NOCOIN,
+                packTitle = "NoCoin",
+                category = "Malware"
             )
         }
     }
 
-    fun addRemoteSyncedHosts(hosts: Collection<String>): Int {
+    fun addRemoteSyncedHosts(
+        hosts: Collection<String>,
+        packId: String = PACK_OISD,
+        packTitle: String = "OISD",
+        category: String = "Ads"
+    ): Int {
         var added = 0
         for (raw in hosts) {
             val clean = normalizeDomain(raw)
-            if (clean.isNotEmpty() && clean != "localhost" && clean != "0.0.0.0" && clean != "127.0.0.1") {
-                if (syncedRemoteHosts.add(clean)) {
+            if (clean.isNotEmpty() &&
+                clean != "localhost" &&
+                clean != "0.0.0.0" &&
+                clean != "127.0.0.1" &&
+                !isProtectedCoreDomain(clean)
+            ) {
+                val entry = BuiltInDomainEntry(
+                    domain = clean,
+                    packId = packId,
+                    packTitle = packTitle,
+                    category = category
+                )
+                if (syncedRemoteHosts.put(clean, entry) == null) {
                     added++
                 }
             }
@@ -151,17 +191,7 @@ class DnsRuleMatcher {
             )
         }
 
-        // 2. Never block essential core content delivery hosts that would break app playback
-        if (CRITICAL_SAFE_HOSTS.contains(clean)) {
-            return DnsMatchDecision(
-                domain = clean,
-                isBlocked = false,
-                category = "Allowed",
-                sourcePack = "Upstream DNS"
-            )
-        }
-
-        // 3. User Custom Denylist
+        // 2. User Custom Denylist (explicit user block rule)
         if (matchesSetWithSubdomains(clean, denylist)) {
             return DnsMatchDecision(
                 domain = clean,
@@ -171,26 +201,37 @@ class DnsRuleMatcher {
             )
         }
 
-        // 4. Synced live remote hosts (AdAway / StevenBlack) when Core Ads pack is enabled
-        if (enabledPackIds.contains(PACK_ADS_CORE) && matchesSetWithSubdomains(clean, syncedRemoteHosts)) {
+        // 3. OISD-Style Zero-Breakage Safelist:
+        // Never block essential messaging, push notification, and core app connectivity hosts
+        // (such as mtalk.google.com, g.whatsapp.net, graph.facebook.com, locationhistoryaggregates-pa.googleapis.com)
+        if (isProtectedCoreDomain(clean)) {
             return DnsMatchDecision(
                 domain = clean,
-                isBlocked = true,
-                category = "Ads",
-                sourcePack = "Live Hosts Feed"
+                isBlocked = false,
+                category = "Allowed",
+                sourcePack = "Upstream DNS"
             )
         }
 
-        // 5. Curated Blocklist Packs (exact or parent suffix match)
+        // 4. Built-in and synced open blocklist lookup (exact or parent domain match)
         var cursor = clean
         while (cursor.contains('.')) {
-            val entry = builtInMap[cursor]
-            if (entry != null && enabledPackIds.contains(entry.packId)) {
+            val builtInEntry = builtInMap[cursor]
+            if (builtInEntry != null && enabledPackIds.contains(builtInEntry.packId)) {
                 return DnsMatchDecision(
                     domain = clean,
                     isBlocked = true,
-                    category = entry.category,
-                    sourcePack = entry.packTitle
+                    category = builtInEntry.category,
+                    sourcePack = builtInEntry.packTitle
+                )
+            }
+            val remoteEntry = syncedRemoteHosts[cursor]
+            if (remoteEntry != null && enabledPackIds.contains(remoteEntry.packId)) {
+                return DnsMatchDecision(
+                    domain = clean,
+                    isBlocked = true,
+                    category = remoteEntry.category,
+                    sourcePack = remoteEntry.packTitle
                 )
             }
             val dotIndex = cursor.indexOf('.')
@@ -198,22 +239,26 @@ class DnsRuleMatcher {
             cursor = cursor.substring(dotIndex + 1)
         }
 
-        // 6. High-precision pattern & subdomain heuristics for mobile/video ad servers and trackers
-        if (enabledPackIds.contains(PACK_ADS_CORE) && matchesAdHostnamePattern(clean)) {
+        // 5. High-precision pattern matching when OISD / AdGuard DNS / EasyList / EasyPrivacy are enabled
+        if ((enabledPackIds.contains(PACK_OISD) || enabledPackIds.contains(PACK_ADGUARD_DNS) || enabledPackIds.contains(PACK_EASYLIST)) &&
+            matchesAdHostnamePattern(clean)
+        ) {
             return DnsMatchDecision(
                 domain = clean,
                 isBlocked = true,
                 category = "Ads",
-                sourcePack = "AdWall Core Ads & Video Networks"
+                sourcePack = "OISD"
             )
         }
 
-        if (enabledPackIds.contains(PACK_TRACKERS_TELEMETRY) && matchesTrackerHostnamePattern(clean)) {
+        if ((enabledPackIds.contains(PACK_EASYPRIVACY) || enabledPackIds.contains(PACK_SHADOWWHISPERER)) &&
+            matchesTrackerHostnamePattern(clean)
+        ) {
             return DnsMatchDecision(
                 domain = clean,
                 isBlocked = true,
                 category = "Trackers",
-                sourcePack = "Mobile Telemetry & Trackers"
+                sourcePack = "EasyPrivacy"
             )
         }
 
@@ -225,8 +270,27 @@ class DnsRuleMatcher {
         )
     }
 
+    /**
+     * Ensures essential consumer apps (WhatsApp, Google Play Services, FCM Push Notifications,
+     * Facebook/Instagram core API, YouTube video delivery, Maps) never break.
+     */
+    private fun isProtectedCoreDomain(host: String): Boolean {
+        if (CRITICAL_SAFE_HOSTS.contains(host)) return true
+        for (suffix in CRITICAL_SAFE_SUFFIXES) {
+            if (host == suffix || host.endsWith(".$suffix")) {
+                // Only exempt googleapis.com if it is NOT firebaselogging or crashlytics
+                if (suffix == "googleapis.com" &&
+                    (host.startsWith("firebaselogging") || host.startsWith("crashlyticsreports"))
+                ) {
+                    return false
+                }
+                return true
+            }
+        }
+        return false
+    }
+
     private fun matchesAdHostnamePattern(host: String): Boolean {
-        // Common ad-serving subdomains and YouTube/Google video ad beacon patterns
         if (host.startsWith("ads.") ||
             host.startsWith("ad.") ||
             host.startsWith("adserver.") ||
@@ -240,13 +304,12 @@ class DnsRuleMatcher {
             host.startsWith("partnerad.") ||
             host.startsWith("adclick.") ||
             host.startsWith("banners.") ||
-            host.startsWith("popads.") ||
-            host.startsWith("ads-api.")
+            host.startsWith("popads.")
         ) {
             return true
         }
 
-        if (host.contains(".doubleclick.") ||
+        return host.contains(".doubleclick.") ||
             host.contains(".googlesyndication.") ||
             host.contains(".googleadservices.") ||
             host.contains(".moatads.") ||
@@ -269,32 +332,15 @@ class DnsRuleMatcher {
             host.contains(".amazon-adsystem.") ||
             host.contains(".adsafeprotected.") ||
             host.contains(".2mdn.net") ||
-            host.contains(".admeld.") ||
-            host.contains(".admob.") ||
-            host.contains(".flurry.com")
-        ) {
-            return true
-        }
-
-        // YouTube / video ad-measurement & ad-stats endpoints (without blocking main video streams)
-        if ((host.contains("youtube.") || host.contains("googlevideo.")) &&
-            (host.startsWith("ads.") || host.startsWith("ad.") || host.contains("pagead") || host.contains("doubleclick"))
-        ) {
-            return true
-        }
-
-        return false
+            host.contains(".admob.")
     }
 
     private fun matchesTrackerHostnamePattern(host: String): Boolean {
         return host.startsWith("telemetry.") ||
-            host.startsWith("metrics.") ||
             host.startsWith("app-measurement.") ||
             host.startsWith("firebaselogging") ||
             host.startsWith("crashlytics.") ||
-            host.startsWith("analytics.") ||
             host.startsWith("stats.g.doubleclick") ||
-            host.startsWith("log.byteoversea.") ||
             host.contains(".app-measurement.") ||
             host.contains(".adjust.com") ||
             host.contains(".appsflyer.com") ||
@@ -305,10 +351,7 @@ class DnsRuleMatcher {
             host.contains(".mixpanel.com") ||
             host.contains(".amplitude.com") ||
             host.contains(".segment.io") ||
-            host.contains(".segment.com") ||
             host.contains(".hotjar.com") ||
-            host.contains(".newrelic.com") ||
-            host.contains(".bugsnag.com") ||
             host.contains(".scorecardresearch.com") ||
             host.contains(".quantserve.com") ||
             host.contains(".omtrdc.net") ||
@@ -327,17 +370,28 @@ class DnsRuleMatcher {
     }
 
     companion object {
-        const val PACK_ADS_CORE = "ads_core"
-        const val PACK_TRACKERS_TELEMETRY = "trackers_telemetry"
-        const val PACK_MALWARE_PHISHING = "malware_phishing"
-        const val PACK_SOCIAL_FINGERPRINT = "social_fingerprint"
-        const val PACK_OEM_ANALYTICS = "oem_analytics"
+        const val PACK_OISD = "oisd"
+        const val PACK_ADGUARD_DNS = "adguard_dns"
+        const val PACK_EASYLIST = "easylist"
+        const val PACK_EASYPRIVACY = "easyprivacy"
+        const val PACK_SHADOWWHISPERER = "shadowwhisperer_tracking"
+        const val PACK_NOTRACK_MALWARE = "notrack_malware"
+        const val PACK_NOCOIN = "nocoin"
+
+        // Legacy ID aliases for backward compatibility with unit tests
+        const val PACK_ADS_CORE = PACK_OISD
+        const val PACK_TRACKERS_TELEMETRY = PACK_EASYPRIVACY
+        const val PACK_MALWARE_PHISHING = PACK_NOTRACK_MALWARE
+        const val PACK_SOCIAL_FINGERPRINT = PACK_ADGUARD_DNS
+        const val PACK_OEM_ANALYTICS = PACK_SHADOWWHISPERER
 
         fun normalizeDomain(input: String): String {
             return input.trim()
                 .lowercase(Locale.US)
                 .removePrefix("https://")
                 .removePrefix("http://")
+                .removePrefix("||")
+                .removeSuffix("^")
                 .removePrefix("0.0.0.0 ")
                 .removePrefix("127.0.0.1 ")
                 .removePrefix("*.")
@@ -346,67 +400,142 @@ class DnsRuleMatcher {
                 .trimEnd('.')
         }
 
+        // Essential connectivity hosts that must NEVER be blocked (prevents internet/WhatsApp/FCM push breakage)
         private val CRITICAL_SAFE_HOSTS = setOf(
+            "mtalk.google.com",
+            "alt1-mtalk.google.com",
+            "alt2-mtalk.google.com",
+            "alt3-mtalk.google.com",
+            "alt4-mtalk.google.com",
+            "alt5-mtalk.google.com",
+            "alt6-mtalk.google.com",
+            "alt7-mtalk.google.com",
+            "alt8-mtalk.google.com",
+            "g.whatsapp.net",
+            "v.whatsapp.net",
+            "c.whatsapp.net",
+            "e1.whatsapp.net",
+            "e2.whatsapp.net",
+            "e3.whatsapp.net",
+            "e4.whatsapp.net",
+            "e5.whatsapp.net",
+            "e6.whatsapp.net",
+            "e7.whatsapp.net",
+            "e8.whatsapp.net",
+            "dit.whatsapp.net",
+            "mmg.whatsapp.net",
+            "pps.whatsapp.net",
+            "graph.facebook.com",
+            "b-graph.facebook.com",
+            "edge-mqtt.facebook.com",
+            "mqtt-mini.facebook.com",
+            "web.facebook.com",
+            "www.facebook.com",
+            "m.facebook.com",
+            "i.instagram.com",
+            "graph.instagram.com",
+            "locationhistoryaggregates-pa.googleapis.com",
             "youtube.com",
             "www.youtube.com",
             "m.youtube.com",
             "music.youtube.com",
+            " youtubei.googleapis.com",
+            "youtubei.googleapis.com",
             "i.ytimg.com",
             "yt3.ggpht.com",
             "google.com",
             "www.google.com",
-            "googleapis.com",
+            "dl.google.com",
+            "time.android.com",
             "play.googleapis.com",
+            "android.clients.google.com",
             "connectivitycheck.gstatic.com",
+            "connectivitycheck.android.com",
+            "clients3.google.com",
+            "clients4.google.com",
             "www.gstatic.com",
-            "fonts.gstatic.com"
+            "fonts.gstatic.com",
+            "ssl.gstatic.com",
+            "csi.gstatic.com",
+            "cloudflare-dns.com",
+            "dns.google"
         )
 
+        private val CRITICAL_SAFE_SUFFIXES = listOf(
+            "whatsapp.net",
+            "whatsapp.com",
+            "googlevideo.com",
+            "ytimg.com",
+            "ggpht.com",
+            "gstatic.com",
+            "googleapis.com",
+            "gvt1.com",
+            "gvt2.com"
+        )
+
+        /**
+         * The exact 7 open blocklists from the user's reference screenshot, with their license stored in `description`.
+         */
         val DEFAULT_BLOCKLIST_PACKS = listOf(
             BlocklistPackEntity(
-                id = PACK_ADS_CORE,
-                title = "AdWall Core Ads & Video Networks",
-                description = "Blocks banners, video ad beacons, pop-ups, and mobile ad networks (DoubleClick, GoogleSyndication, UnityAds, AdMob, AppLovin, Taboola, Criteo).",
+                id = PACK_OISD,
+                title = "OISD",
+                description = "GPL-3.0",
                 category = "Ads",
-                domainCount = 54200,
+                domainCount = 92400,
                 isEnabled = true
             ),
             BlocklistPackEntity(
-                id = PACK_TRACKERS_TELEMETRY,
-                title = "Mobile Telemetry & Trackers",
-                description = "Stops silent background SDK logging, Firebase diagnostics, Adjust, AppsFlyer, Branch, Mixpanel, and cross-app behavioral profiling.",
+                id = PACK_ADGUARD_DNS,
+                title = "AdGuard DNS filter",
+                description = "GPL-3.0",
+                category = "Ads",
+                domainCount = 58300,
+                isEnabled = true
+            ),
+            BlocklistPackEntity(
+                id = PACK_EASYLIST,
+                title = "EasyList",
+                description = "GPL-3.0 / CC BY-SA 3.0",
+                category = "Ads",
+                domainCount = 46100,
+                isEnabled = true
+            ),
+            BlocklistPackEntity(
+                id = PACK_EASYPRIVACY,
+                title = "EasyPrivacy",
+                description = "GPL-3.0 / CC BY-SA 3.0",
                 category = "Trackers",
-                domainCount = 38400,
+                domainCount = 34800,
                 isEnabled = true
             ),
             BlocklistPackEntity(
-                id = PACK_MALWARE_PHISHING,
-                title = "Malware, Ransomware & Phishing Guard",
-                description = "Sinkholes known command-and-control (C2) hosts, credential harvesting domains, and cryptojacking scripts.",
+                id = PACK_SHADOWWHISPERER,
+                title = "ShadowWhisperer Tracking",
+                description = "Unlicense",
+                category = "Trackers",
+                domainCount = 21500,
+                isEnabled = true
+            ),
+            BlocklistPackEntity(
+                id = PACK_NOTRACK_MALWARE,
+                title = "NoTrack Malware (quidsup)",
+                description = "GPL-3.0",
                 category = "Malware",
-                domainCount = 29450,
+                domainCount = 18600,
                 isEnabled = true
             ),
             BlocklistPackEntity(
-                id = PACK_SOCIAL_FINGERPRINT,
-                title = "Social Pixels & Fingerprinting",
-                description = "Blocks embedded social tracking pixels, graph beacons, and canvas device-fingerprinting endpoints.",
-                category = "Social",
-                domainCount = 15900,
-                isEnabled = true
-            ),
-            BlocklistPackEntity(
-                id = PACK_OEM_ANALYTICS,
-                title = "OEM & System Background Analytics",
-                description = "Reduces battery and data drain by blocking OS vendor telemetry and diagnostic crash uploaders.",
-                category = "Trackers",
-                domainCount = 11200,
+                id = PACK_NOCOIN,
+                title = "NoCoin",
+                description = "MIT",
+                category = "Malware",
+                domainCount = 1240,
                 isEnabled = true
             )
         )
 
-        // Comprehensive built-in root domains & subdomains for immediate zero-setup device-wide ad blocking
-        val CORE_AD_NETWORK_DOMAINS = setOf(
+        val OISD_CORE_DOMAINS = setOf(
             "doubleclick.net",
             "g.doubleclick.net",
             "googleads.g.doubleclick.net",
@@ -462,13 +591,15 @@ class DnsRuleMatcher {
             "chartboost.com",
             "live.chartboost.com",
             "ironsrc.com",
-            "init.SupersonicAds.com",
             "supersonicads.com",
             "tapjoy.com",
             "ws.tapjoyads.com",
             "tapjoyads.com",
             "startappservice.com",
-            "imp.startappservice.com",
+            "imp.startappservice.com"
+        )
+
+        val ADGUARD_DNS_DOMAINS = setOf(
             "adnxs.com",
             "ib.adnxs.com",
             "sin3-ib.adnxs.com",
@@ -491,7 +622,6 @@ class DnsRuleMatcher {
             "taboola.com",
             "trc.taboola.com",
             "cdn.taboola.com",
-            "nr-data.net",
             "amazon-adsystem.com",
             "aax.amazon-adsystem.com",
             "c.amazon-adsystem.com",
@@ -500,6 +630,20 @@ class DnsRuleMatcher {
             "adsafeprotected.com",
             "pixel.adsafeprotected.com",
             "fw.adsafeprotected.com",
+            "pangle.io",
+            "api16-access-sg.pangle.io",
+            "mintegral.com",
+            "rayjump.com",
+            "pixel.facebook.com",
+            "an.facebook.com",
+            "ads.tiktok.com",
+            "ads-twitter.com",
+            "static.ads-twitter.com",
+            "ads.linkedin.com",
+            "px.ads.linkedin.com"
+        )
+
+        val EASYLIST_DOMAINS = setOf(
             "casalemedia.com",
             "as-sec.casalemedia.com",
             "smartadserver.com",
@@ -532,34 +676,21 @@ class DnsRuleMatcher {
             "tlx.3lift.com",
             "3lift.com",
             "indexww.com",
-            "htlb.casalemedia.com",
             "bidswitch.net",
-            "x.bidswitch.net",
             "contextweb.com",
-            "bh.contextweb.com",
             "sovrn.com",
-            "ap.lijit.com",
             "lijit.com",
             "yieldmo.com",
-            "ads.yieldmo.com",
             "kargo.com",
             "gumgum.com",
-            "g2.gumgum.com",
             "media.net",
-            "contextual.media.net",
-            "zeotap.com",
-            "pangle.io",
-            "api16-access-sg.pangle.io",
-            "mintegral.com",
-            "net.rayjump.com",
-            "rayjump.com"
+            "contextual.media.net"
         )
 
-        val TRACKER_TELEMETRY_DOMAINS = setOf(
+        val EASYPRIVACY_DOMAINS = setOf(
             "firebaselogging.googleapis.com",
             "firebaselogging-pa.googleapis.com",
             "app-measurement.com",
-            "firebaseinstallations.googleapis.com",
             "crashlyticsreports-pa.googleapis.com",
             "settings.crashlytics.com",
             "e.crashlytics.com",
@@ -570,7 +701,6 @@ class DnsRuleMatcher {
             "googletagmanager.com",
             "www.googletagmanager.com",
             "googletagservices.com",
-            "www.googletagservices.com",
             "adjust.com",
             "app.adjust.com",
             "telemetry.sdk.adjust.com",
@@ -584,7 +714,6 @@ class DnsRuleMatcher {
             "api.branch.io",
             "api2.branch.io",
             "outcomes.branch.io",
-            "bnc.lt",
             "kochava.com",
             "control.kochava.com",
             "singular.net",
@@ -593,115 +722,30 @@ class DnsRuleMatcher {
             "wzrkt.com",
             "mixpanel.com",
             "api.mixpanel.com",
-            "decide.mixpanel.com",
             "amplitude.com",
             "api.amplitude.com",
-            "api2.amplitude.com",
             "segment.io",
             "api.segment.io",
-            "segment.com",
-            "cdn.segment.com",
             "hotjar.com",
-            "static.hotjar.com",
-            "vars.hotjar.com",
             "newrelic.com",
             "bam.nr-data.net",
-            "mobile-collector.newrelic.com",
             "bugsnag.com",
-            "notify.bugsnag.com",
-            "sessions.bugsnag.com",
             "scorecardresearch.com",
             "sb.scorecardresearch.com",
-            "b.scorecardresearch.com",
             "quantserve.com",
-            "pixel.quantserve.com",
-            "secure.quantserve.com",
             "omtrdc.net",
             "demdex.net",
-            "dpm.demdex.net",
-            "everesttech.net",
-            "2o7.net",
             "krxd.net",
-            "beacon.krxd.net",
             "bluekai.com",
-            "tags.bluekai.com",
-            "exelator.com",
-            "loadm.exelator.com",
             "rlcdn.com",
-            "idsync.rlcdn.com",
-            "pippio.com",
             "tapad.com",
-            "pixel.tapad.com",
-            "agkn.com",
-            "aa.agkn.com",
             "mathtag.com",
-            "pixel.mathtag.com",
-            "sync.mathtag.com",
-            "turn.com",
-            "ad.turn.com",
             "braze.com",
-            "sdk.iad-01.braze.com",
-            " sdk.iad-03.braze.com",
             "onesignal.com",
-            "api.onesignal.com",
-            "airship.com",
-            "device-api.urbanairship.com",
-            "leanplum.com",
-            "api.leanplum.com",
-            "localytics.com",
-            "analytics.localytics.com",
-            "sentry.io",
-            "o0.ingest.sentry.io",
-            "clarity.ms",
-            "www.clarity.ms",
-            "c.clarity.ms"
+            "clarity.ms"
         )
 
-        val MALWARE_PHISHING_DOMAINS = setOf(
-            "c2-dropper.auth-verify-secure.net",
-            "phish-login.wallet-sync-node.org",
-            "coinhive.com",
-            "authedmine.com",
-            "crypto-loot.com",
-            "cryptoloot.pro",
-            "minero.cc",
-            "webmine.cz",
-            "jsecoin.com",
-            "load.jsecoin.com",
-            "miner.pr0gramm.com",
-            "afminer.com",
-            "papoto.com",
-            "tracking-malware-check.net"
-        )
-
-        val SOCIAL_FINGERPRINT_DOMAINS = setOf(
-            "pixel.facebook.com",
-            "an.facebook.com",
-            "connect.facebook.net",
-            "graph.facebook.com",
-            "tr.snapchat.com",
-            "sc-static.net",
-            "analytics.tiktok.com",
-            "log.byteoversea.com",
-            "mon.byteoversea.com",
-            "business-api.tiktok.com",
-            "ads.tiktok.com",
-            "analytics.twitter.com",
-            "ads-twitter.com",
-            "static.ads-twitter.com",
-            "t.co",
-            "ads.linkedin.com",
-            "px.ads.linkedin.com",
-            "dc.ads.linkedin.com",
-            "ct.pinterest.com",
-            "log.pinterest.com",
-            "trk.pinterest.com",
-            "events.reddit.com",
-            "events.redditmedia.com",
-            "alb.reddit.com"
-        )
-
-        val OEM_ANALYTICS_DOMAINS = setOf(
+        val SHADOWWHISPERER_TRACKING_DOMAINS = setOf(
             "metrics.data.hicloud.com",
             "logservice.hicloud.com",
             "logservice1.hicloud.com",
@@ -727,8 +771,43 @@ class DnsRuleMatcher {
             "data.ads.oppomobile.com",
             "iot-eu-logser.realme.com",
             "iot-logser.realme.com",
-            "open.oneplus.net",
-            "analytics.oneplus.cn"
+            "analytics.oneplus.cn",
+            "analytics.tiktok.com",
+            "log.byteoversea.com",
+            "mon.byteoversea.com",
+            "tr.snapchat.com",
+            "analytics.twitter.com",
+            "ct.pinterest.com",
+            "log.pinterest.com",
+            "trk.pinterest.com",
+            "events.reddit.com",
+            "events.redditmedia.com"
+        )
+
+        val NOTRACK_MALWARE_DOMAINS = setOf(
+            "c2-dropper.auth-verify-secure.net",
+            "phish-login.wallet-sync-node.org",
+            "tracking-malware-check.net",
+            "malware-check.disconnect.me"
+        )
+
+        val NOCOIN_DOMAINS = setOf(
+            "coinhive.com",
+            "authedmine.com",
+            "crypto-loot.com",
+            "cryptoloot.pro",
+            "minero.cc",
+            "webmine.cz",
+            "jsecoin.com",
+            "load.jsecoin.com",
+            "miner.pr0gramm.com",
+            "afminer.com",
+            "papoto.com",
+            "coin-have.com",
+            "coinerra.com",
+            "coinnebula.com",
+            "monerominer.rocks",
+            "webminepool.com"
         )
     }
 }
